@@ -25,23 +25,8 @@ export default defineConfig({
     fs: {
       allow: ['..'],
     },
-    proxy: {
-      '/qt': {
-        target: 'https://qt.gtimg.cn',
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/qt/, ''),
-      },
-      '/eastmoney': {
-        target: 'https://push2.eastmoney.com',
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/eastmoney/, ''),
-      },
-      '/eastmoney-his': {
-        target: 'https://push2his.eastmoney.com',
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/eastmoney-his/, ''),
-      },
-    },
+    // 无需代理：stock-sdk v2 的数据端点（eastmoney/xueqiu 等）支持浏览器直连，
+    // dev 与生产部署（GitHub Pages）走同一直连路径
   },
   build: {
     outDir: 'dist',

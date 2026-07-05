@@ -6,7 +6,9 @@ const DEMO_STOCKS = [
   { symbol: 'sh601318', name: '中国平安', market: 'A' as MarketType },
   { symbol: 'sz000001', name: '平安银行', market: 'A' as MarketType },
   { symbol: 'sh000001', name: '上证指数', market: 'A' as MarketType },
-  { symbol: 'sz399001', name: '深证成指', market: 'A' as MarketType },
+  { symbol: '00700', name: '腾讯控股·港股', market: 'HK' as MarketType },
+  // 美股代码需带交易所前缀（105=纳斯达克 / 106=NYSE / 107=AMEX）
+  { symbol: '105.AAPL', name: '苹果·美股', market: 'US' as MarketType },
 ];
 
 function App() {
@@ -236,10 +238,9 @@ function App() {
           market={selectedStock.market}
           height={750}
           theme={theme}
-          indicators={['ma', 'volume', 'macd']}
+          defaultIndicators={['ma', 'volume', 'macd']}
           autoRefresh={autoRefresh ? { intervalMs: 5000, onlyTradingTime: false } : false}
-          sdkOptions={import.meta.env.DEV ? { baseUrl: '/qt' } : undefined}
-          onDataLoad={(data: unknown[]) => {
+          onDataLoad={(data) => {
             console.log('数据加载完成:', data.length, '条');
           }}
           onPeriodChange={(p: PeriodType) => {
@@ -267,12 +268,13 @@ function App() {
           ✨ 功能特性
         </h3>
         <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
+          <li>多市场：A 股 / 港股 / 美股，全部周期可用（点击上方"腾讯控股·港股""苹果·美股"体验）</li>
           <li>分时走势（点击"分时"按钮切换）</li>
-          <li>五日分时（点击"五日"按钮切换）</li>
+          <li>五日分时（点击"五日"按钮切换，均价按交易日重置、日期分隔）</li>
           <li>全屏模式（工具栏右侧按钮）</li>
           <li>均线数值显示（K线模式下方显示MA5/MA10等）</li>
-          <li>自动刷新（勾选上方复选框，在分时模式下生效）</li>
-          <li>技术指标：MA/MACD/BOLL/KDJ/RSI/WR/BIAS/CCI/ATR/OBV/ROC/DMI/SAR/KC</li>
+          <li>自动刷新（勾选上方复选框，在分时模式下生效；等待期间保留旧图原地更新）</li>
+          <li>技术指标：MA/MACD/BOLL/KDJ/RSI/WR/BIAS/CCI/ATR/OBV/ROC/DMI/SAR/KC（点击图下方指标栏切换）</li>
           <li>复权切换：不复权/前复权/后复权</li>
           <li>缩放/平移/撤销/重做</li>
           <li>深色/浅色主题切换</li>
