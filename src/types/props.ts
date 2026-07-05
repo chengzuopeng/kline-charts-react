@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import type { EChartsOption } from 'echarts';
 import type { EChartsType } from 'echarts/core';
 import type { RequestClientOptions } from 'stock-sdk';
-import type { KlineData, TimelineData } from './data';
+import type { KlineData, KlineWithIndicators, TimelineData } from './data';
 import type { ThemeConfig } from './theme';
 
 /**
@@ -200,6 +200,11 @@ export interface GetKlineParams {
 export interface GetTimelineParams {
   symbol: string;
   market: MarketType;
+  /**
+   * 分时模式：'timeline' 单日分时（默认）/ 'timeline5' 五日分时。
+   * 旧版 provider 可忽略此字段（视为单日分时）。
+   */
+  period?: 'timeline' | 'timeline5';
 }
 
 /**
@@ -215,12 +220,20 @@ export interface TimelineResult {
  * 数据源提供者
  */
 export interface KLineDataProvider {
+  /**
+   * K 线数据（日/周/月/分钟周期）。
+   *
+   * `cursor`/`limit` 仅由 loadMore（无限滚动加载历史）传入：实现基于 cursor 的
+   * 历史分页才能让无限滚动真正生效；忽略它们则 loadMore 静默不加载更多。
+   */
   getKline: (params: GetKlineParams, signal?: AbortSignal) => Promise<KlineData[]>;
   /**
-   * 分时数据（可选，仅分时模式使用）。
+   * 分时数据（可选，period 为 'timeline' / 'timeline5' 时使用）。
    *
-   * 推荐返回 `TimelineResult`（`{ data, prevClose }`）以驱动分时图的涨跌着色与昨收线；
-   * 也兼容直接返回 `TimelineData[]`（此时 prevClose 视为缺省）。
+   * - `params.period` 区分单日分时与五日分时（旧版实现可忽略，按单日处理）。
+   * - 推荐返回 `TimelineResult`（`{ data, prevClose }`）以驱动涨跌着色与昨收线；
+   *   也兼容直接返回 `TimelineData[]`（此时无昨收基准）。
+   * - 未实现此方法时，分时/五日分时会回退为「调用 getKline 拿分钟数据 + 组件内聚合」。
    */
   getTimeline?: (
     params: GetTimelineParams,
@@ -267,6 +280,10 @@ export interface VisibleRange {
  * 面板配置
  */
 export interface PaneConfig {
+  /**
+   * 面板 id。主图（蜡烛图所在面板）的 id 必须为 `'main'`，
+   * 其余 id 任意（用于副图）。
+   */
   id: string;
   height?: number | string;
   indicators: IndicatorType[];
@@ -308,14 +325,21 @@ export interface KLineChartProps {
   showPeriodSelector?: boolean;
   /** 是否显示指标切换 */
   showIndicatorSelector?: boolean;
-  /** 是否显示缩放（鼠标滚轮 + 底部滑块），默认 true；可按周期单独设置，如 { timeline: false, timeline5: false } */
+  /**
+   * 是否启用缩放（鼠标滚轮 + 底部滑块），默认 true；可按周期单独设置，
+   * 如 `{ timeline: false, timeline5: false }`。
+   *
+   * 注意：对某周期关闭后，该周期没有任何 dataZoom 组件——工具栏的缩放/平移
+   * 按钮会隐藏、`visibleCount` 初始窗口不生效（始终显示全部数据）、
+   * 向左滚动加载历史（loadMore）也不会触发。
+   */
   showDataZoomSlider?: boolean | Partial<Record<PeriodType, boolean>>;
   /** 最多显示几个副图，默认 3，最大 3，传入 0 表示不显示副图 */
   maxSubPanes?: number;
   /** 初始可见 K 线数量 */
   visibleCount?: number;
-  /** 数据加载回调 */
-  onDataLoad?: (data: KlineData[]) => void;
+  /** 数据加载回调（仅 K 线周期触发；返回的数据已附带计算好的技术指标字段） */
+  onDataLoad?: (data: KlineWithIndicators[]) => void;
   /** 周期切换回调 */
   onPeriodChange?: (period: PeriodType) => void;
   /** 复权切换回调 */
@@ -359,5 +383,6 @@ export interface KLineChartRef {
   getVisibleRange(): VisibleRange;
   getEchartsInstance(): EChartsType | null;
   exportImage(type?: 'png' | 'jpeg'): string | null;
-  getData(): KlineData[];
+  /** 获取当前 K 线数据（已附带计算好的技术指标字段） */
+  getData(): KlineWithIndicators[];
 }

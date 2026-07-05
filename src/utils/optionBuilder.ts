@@ -1,6 +1,6 @@
 import type { EChartsOption } from 'echarts';
 import type { KlineWithIndicators, ThemeConfig, IndicatorType, PaneConfig, IndicatorOptions } from '@/types';
-import { formatKlineTooltip, formatVolume } from './formatters';
+import { formatKlineTooltip, formatVolume, smartNumber } from './formatters';
 import {
   MAIN_INDICATOR_KEYS,
   getBIASPeriods,
@@ -19,17 +19,29 @@ export const DATA_ZOOM_INSIDE_ID = 'kline-zoom-inside';
 export const DATA_ZOOM_SLIDER_ID = 'kline-zoom-slider';
 
 /**
- * 智能格式化数值：整数不显示小数，非整数保留适当精度
+ * 构建内部 dataZoom 组件对（inside 滚轮缩放 + 底部 slider）。
+ * K 线图与分时图共用，保证两处样式与 id 一致。
  */
-function smartFormat(value: number, decimals: number): string {
-  // 如果是整数，不显示小数部分
-  if (Number.isInteger(value)) {
-    return value.toString();
-  }
-  
-  const formatted = value.toFixed(decimals);
-  // 移除末尾的 0 和不必要的小数点
-  return formatted.replace(/\.?0+$/, '');
+export function buildDataZoomPair(theme: ThemeConfig, xAxisIndex: number[]) {
+  return [
+    {
+      id: DATA_ZOOM_INSIDE_ID,
+      type: 'inside' as const,
+      xAxisIndex,
+      minValueSpan: 10,
+    },
+    {
+      id: DATA_ZOOM_SLIDER_ID,
+      type: 'slider' as const,
+      xAxisIndex,
+      bottom: 8,
+      height: 20,
+      borderColor: theme.gridLineColor,
+      fillerColor: 'rgba(24,144,255,0.1)',
+      handleStyle: { color: theme.activeColor },
+      textStyle: { color: theme.textColorSecondary },
+    },
+  ];
 }
 
 /**
@@ -43,9 +55,9 @@ function formatYAxisValue(value: number, paneId: string): string {
     return formatVolume(value);
   }
   if (value !== 0 && Math.abs(value) < 0.01) {
-    return smartFormat(value, 4);
+    return smartNumber(value, 4);
   }
-  return smartFormat(value, 2);
+  return smartNumber(value, 2);
 }
 
 /**
@@ -137,7 +149,11 @@ export function calculateGridLayout(panes: PaneConfig[], containerHeight: number
   }> = [];
 
   const { gap, topMargin, bottomMargin } = LAYOUT;
-  const availableHeight = containerHeight - topMargin - bottomMargin - (panes.length - 1) * gap;
+  // 容器过矮（或面板过多）时钳制可用高度下限，避免出现负高度导致布局崩坏
+  const availableHeight = Math.max(
+    80,
+    containerHeight - topMargin - bottomMargin - (panes.length - 1) * gap
+  );
 
   // 计算每个面板的高度
   let totalPercent = 0;
@@ -196,7 +212,6 @@ export function buildOption(params: {
   theme: ThemeConfig;
   indicators: IndicatorType[];
   panes?: PaneConfig[];
-  visibleCount?: number;
   containerHeight?: number;
   indicatorOptions?: IndicatorOptions;
   showDataZoomSlider?: boolean;
@@ -328,25 +343,7 @@ export function buildOption(params: {
       scale: g.id !== 'volume' && !g.id.includes('volume'),
     })),
     dataZoom: showDataZoomSlider
-      ? [
-          {
-            id: DATA_ZOOM_INSIDE_ID,
-            type: 'inside',
-            xAxisIndex: gridLayouts.map((_, i) => i),
-            minValueSpan: 10,
-          },
-          {
-            id: DATA_ZOOM_SLIDER_ID,
-            type: 'slider',
-            xAxisIndex: gridLayouts.map((_, i) => i),
-            bottom: 8,
-            height: 20,
-            borderColor: theme.gridLineColor,
-            fillerColor: 'rgba(24,144,255,0.1)',
-            handleStyle: { color: theme.activeColor },
-            textStyle: { color: theme.textColorSecondary },
-          },
-        ]
+      ? buildDataZoomPair(theme, gridLayouts.map((_, i) => i))
       : [],
     series: [],
   };

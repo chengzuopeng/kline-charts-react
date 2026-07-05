@@ -1,7 +1,7 @@
 import type { EChartsOption } from 'echarts';
 import type { TimelineData, ThemeConfig } from '@/types';
 import { formatPrice, formatVolume } from './formatters';
-import { DATA_ZOOM_INSIDE_ID, DATA_ZOOM_SLIDER_ID } from './optionBuilder';
+import { buildDataZoomPair } from './optionBuilder';
 
 /**
  * 构建分时图 category 类型的 xAxis 配置
@@ -128,8 +128,13 @@ export function buildTimelineOption(params: {
     return delta >= 0 ? delta : d.volume;
   });
 
-  // 计算价格范围（防止所有价格为 0 或过滤后为空数组）
+  // 昨收是否可用（0/负数视为无效基准，避免除零与误判）
+  const hasPrevClose = prevClose != null && prevClose > 0;
+
+  // 计算价格范围（防止所有价格为 0 或过滤后为空数组）；
+  // 把昨收纳入范围，跳空高开/低开时昨收参考线才不会被裁剪到坐标区外
   const validPrices = prices.filter((p) => p > 0);
+  if (hasPrevClose) validPrices.push(prevClose);
   const minPrice = validPrices.length > 0 ? Math.min(...validPrices) : 0;
   const maxPrice = validPrices.length > 0 ? Math.max(...validPrices) : 0;
   const priceRange = maxPrice - minPrice;
@@ -137,15 +142,15 @@ export function buildTimelineOption(params: {
 
   // 涨跌颜色判断
   const lastPrice = prices[prices.length - 1] ?? 0;
-  const priceColor = prevClose
+  const priceColor = hasPrevClose
     ? lastPrice >= prevClose
       ? theme.upColor
       : theme.downColor
     : theme.activeColor;
 
-  // 成交量高度
+  // 成交量高度（容器过矮时钳制主图高度下限，避免负高度导致布局崩坏）
   const volumeHeight = Math.max(60, containerHeight * 0.15);
-  const mainHeight = containerHeight - volumeHeight - 100;
+  const mainHeight = Math.max(80, containerHeight - volumeHeight - 100);
 
   const option: EChartsOption = {
     animation: false,
@@ -166,11 +171,11 @@ export function buildTimelineOption(params: {
         const item = data[dataIndex];
         if (!item) return '';
 
-        const changePercent = prevClose
+        const changePercent = hasPrevClose
           ? (((item.price - prevClose) / prevClose) * 100).toFixed(2)
           : '--';
         const changeColor =
-          prevClose && item.price >= prevClose ? theme.upColor : theme.downColor;
+          hasPrevClose && item.price >= prevClose ? theme.upColor : theme.downColor;
 
         return `
           <div style="font-weight:bold;margin-bottom:4px">${item.time}</div>
@@ -184,29 +189,7 @@ export function buildTimelineOption(params: {
     axisPointer: {
       link: [{ xAxisIndex: 'all' }],
     },
-    ...(showDataZoom
-      ? {
-          dataZoom: [
-            {
-              id: DATA_ZOOM_INSIDE_ID,
-              type: 'inside',
-              xAxisIndex: [0, 1],
-              minValueSpan: 10,
-            },
-            {
-              id: DATA_ZOOM_SLIDER_ID,
-              type: 'slider',
-              xAxisIndex: [0, 1],
-              bottom: 8,
-              height: 20,
-              borderColor: theme.gridLineColor,
-              fillerColor: 'rgba(24,144,255,0.1)',
-              handleStyle: { color: theme.activeColor },
-              textStyle: { color: theme.textColorSecondary },
-            },
-          ],
-        }
-      : { dataZoom: [] }),
+    dataZoom: showDataZoom ? buildDataZoomPair(theme, [0, 1]) : [],
     grid: [
       {
         left: 60,
@@ -308,7 +291,7 @@ export function buildTimelineOption(params: {
         },
       },
       // 昨收线
-      ...(prevClose
+      ...(hasPrevClose
         ? [
             {
               type: 'line' as const,
@@ -333,7 +316,7 @@ export function buildTimelineOption(params: {
         yAxisIndex: 1,
         data: volumes.map((vol, i) => {
           const price = prices[i] ?? 0;
-          const prevPrice = i > 0 ? (prices[i - 1] ?? price) : (prevClose ?? price);
+          const prevPrice = i > 0 ? (prices[i - 1] ?? price) : (hasPrevClose ? prevClose : price);
           return {
             value: vol,
             itemStyle: {

@@ -29,15 +29,10 @@ import {
 import { buildTimelineOption } from '@/utils/timelineBuilder';
 import { useControllableValue } from '@/utils/controllable';
 import { isMarketTradingTime } from '@/utils/marketSessions';
+import { isTimelinePeriod } from '@/utils/period';
+import { MAIN_INDICATOR_KEYS } from '@/utils/indicatorMeta';
 import { Loading, PeriodSelector, IndicatorSelector, Toolbar, IndicatorDisplay, SubPaneTitle } from '@/components';
 import styles from './KLineChart.module.css';
-
-/**
- * 判断是否为分时周期
- */
-function isTimelinePeriod(period: PeriodType): boolean {
-  return period === 'timeline' || period === 'timeline5';
-}
 
 function isDataZoomEnabled(
   showDataZoomSlider: boolean | Partial<Record<PeriodType, boolean>>,
@@ -112,7 +107,9 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
   // Refs
   const containerRef = useRef<HTMLDivElement>(null);
   const autoRefreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const suppressedZoomRangeRef = useRef<VisibleRange | null>(null);
+  // 程序化 setOption 之后预期的 datazoom 回声（带武装时间戳：ECharts 未必回发事件，
+  // 超时后失效，避免残留值误吞未来某次恰好同范围的真实用户缩放）
+  const suppressedZoomRangeRef = useRef<(VisibleRange & { ts: number }) | null>(null);
   const hasReportedVisibleRangeRef = useRef(false);
   const previousVisibleRangeRef = useRef<VisibleRange | null>(null);
 
@@ -223,6 +220,26 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
     };
   }, [bindEvent]);
 
+  // dataZoom 事件统一处理：缩放历史 + loadMore 触发 + actualZoomRef 同步
+  const loadMoreRef = useRef(loadMore);
+  const hasMoreRef = useRef(hasMore);
+  const loadingMoreRef = useRef(loadingMore);
+  const prevDataLenRef = useRef(0);
+  const prevFirstDateRef = useRef('');
+  // 播种控制：key 变化即置 pending，直到该 key 的真实数据到达才播种。
+  // （比对比 prevKey 更稳：中间切到一个加载失败的 key 不会把播种状态卡在旧 key 上）
+  const lastZoomKeyRef = useRef('');
+  const pendingSeedRef = useRef(true);
+  const growthKeyRef = useRef('');
+  const actualZoomRef = useRef({ start: 0, end: 100 });
+
+  // 当前周期是否启用缩放（dataZoom 组件是否存在）
+  const zoomEnabled = isDataZoomEnabled(showDataZoomSlider, period);
+
+  const calcInitialStart = useCallback((total: number) => {
+    return total > 0 ? Math.max(0, 100 - (visibleCount / total) * 100) : 0;
+  }, [visibleCount]);
+
   const getCurrentVisibleRange = useCallback((): VisibleRange => {
     const option = getInstance()?.getOption();
     const zoomOptions = option?.dataZoom as Array<{ id?: string; start?: number; end?: number }> | undefined;
@@ -232,22 +249,10 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
       zoomOptions?.[0];
 
     return {
-      start: Number(currentZoom?.start ?? currentState.start),
-      end: Number(currentZoom?.end ?? currentState.end),
+      start: Number(currentZoom?.start ?? actualZoomRef.current.start),
+      end: Number(currentZoom?.end ?? actualZoomRef.current.end),
     };
-  }, [currentState.end, currentState.start, getInstance]);
-
-  // dataZoom 事件统一处理：缩放历史 + loadMore 触发 + actualZoomRef 同步
-  const loadMoreRef = useRef(loadMore);
-  const hasMoreRef = useRef(hasMore);
-  const loadingMoreRef = useRef(loadingMore);
-  const prevDataLenRef = useRef(0);
-  const prevZoomKeyRef = useRef('');
-  const actualZoomRef = useRef({ start: 2, end: 100 });
-
-  const calcInitialStart = useCallback((total: number) => {
-    return total > 0 ? Math.max(0, 100 - (visibleCount / total) * 100) : 2;
-  }, [visibleCount]);
+  }, [getInstance]);
 
   // 用 effect 同步最新值到 ref（render 期直接写 ref 会触发 react-hooks/refs 报错）
   useEffect(() => {
@@ -258,32 +263,37 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
 
   useEffect(() => {
     const unbind = bindEvent('datazoom', (params: unknown) => {
-      // 缩放历史 & suppressedZoomRange 处理
-      const range = getCurrentVisibleRange();
-      const suppressedRange = suppressedZoomRangeRef.current;
+      // 优先从事件参数取范围（避免 getOption() 深拷贝整个 option 的开销），
+      // 参数缺失时才回退读取实例
+      const p = params as { start?: number; end?: number; batch?: { start?: number; end?: number; dataZoomId?: string }[] };
+      const batch = p?.batch ?? [];
+      const insideBatch = batch.find((b) => b?.dataZoomId === DATA_ZOOM_INSIDE_ID);
+      const eventStart = p?.start ?? insideBatch?.start ?? batch[0]?.start;
+      const eventEnd = p?.end ?? insideBatch?.end ?? batch[0]?.end;
+      const range: VisibleRange =
+        eventStart !== undefined && eventEnd !== undefined
+          ? { start: eventStart, end: eventEnd }
+          : getCurrentVisibleRange();
 
+      // 程序化 setOption 触发的回声事件：跳过入栈（武装 200ms 内有效）
+      const suppressedRange = suppressedZoomRangeRef.current;
       if (
         suppressedRange &&
+        Date.now() - suppressedRange.ts < 200 &&
         Math.abs(suppressedRange.start - range.start) < 0.01 &&
         Math.abs(suppressedRange.end - range.end) < 0.01
       ) {
         suppressedZoomRangeRef.current = null;
+        actualZoomRef.current = range;
         return;
       }
 
       suppressedZoomRangeRef.current = null;
+      actualZoomRef.current = range;
       pushState(range);
 
-      // loadMore 触发 & actualZoomRef 同步
-      const p = params as { start?: number; end?: number; batch?: { start?: number; end?: number; dataZoomId?: string }[] };
-      const batch = p?.batch ?? [];
-      const insideBatch = batch.find((b) => b?.dataZoomId === DATA_ZOOM_INSIDE_ID);
-      const start = p?.start ?? insideBatch?.start ?? batch[0]?.start;
-      const end = p?.end ?? insideBatch?.end ?? batch[0]?.end ?? 100;
-      if (start !== undefined) {
-        actualZoomRef.current = { start, end };
-      }
-      if (start !== undefined && start <= 1 && hasMoreRef.current && !loadingMoreRef.current
+      // 滚到最左侧 → 触发加载更多历史
+      if (range.start <= 1 && hasMoreRef.current && !loadingMoreRef.current
           && !isTimelinePeriod(period)) {
         loadMoreRef.current();
       }
@@ -292,19 +302,36 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
   }, [bindEvent, getCurrentVisibleRange, pushState, period]);
 
   // 数据从左侧增长（loadMore 追加历史）时，调整 dataZoom 保持可视区域不变
+  const firstDate = data[0]?.date ?? '';
   useEffect(() => {
     if (isTimelinePeriod(period)) return;
+    const growthKey = `${symbol}_${market}_${period}_${adjust}`;
+    if (growthKeyRef.current !== growthKey) {
+      // 切换股票/周期/复权：只记录基线、不做补偿。
+      // data 已由 hook 按当前 key 过滤：未加载时为 []（基线 0），
+      // 防抖内往返（A→B→A）时立即就是本 key 的真实数据（基线 N）——
+      // 两种情况下记录的都是可信基线，后续 loadMore 补偿不会漏拍或误拍
+      growthKeyRef.current = growthKey;
+      prevDataLenRef.current = data.length;
+      prevFirstDateRef.current = firstDate;
+      return;
+    }
     const prevLen = prevDataLenRef.current;
     const curLen = data.length;
+    const prevFirstDate = prevFirstDateRef.current;
     prevDataLenRef.current = curLen;
-    if (prevLen > 0 && curLen > prevLen) {
+    prevFirstDateRef.current = firstDate;
+    // 仅当「首根日期变早」才是左侧补历史；同 key 刷新在右侧追加新 K 线
+    // （首根不变、长度变大）不应做 +added 的左移补偿
+    const prepended = prevLen > 0 && curLen > prevLen && firstDate !== '' && firstDate < prevFirstDate;
+    if (prepended && zoomEnabled) {
       const added = curLen - prevLen;
       const { start, end } = actualZoomRef.current;
       const newStart = ((start / 100) * prevLen + added) / curLen * 100;
       const newEnd = ((end / 100) * prevLen + added) / curLen * 100;
       const safeStart = Math.max(0, Math.min(100, newStart));
       const safeEnd = Math.max(safeStart, Math.min(100, newEnd));
-      suppressedZoomRangeRef.current = { start: safeStart, end: safeEnd };
+      suppressedZoomRangeRef.current = { start: safeStart, end: safeEnd, ts: Date.now() };
       setOption({
         dataZoom: [
           { id: DATA_ZOOM_INSIDE_ID, start: safeStart, end: safeEnd },
@@ -312,9 +339,13 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
         ],
       });
       actualZoomRef.current = { start: safeStart, end: safeEnd };
+      // 历史栈里的百分比基于旧的数据长度，重索引后已失去意义：
+      // 以补偿后的真实窗口重置历史，保证 getVisibleRange / onVisibleRangeChange /
+      // 撤销基准与图表一致（否则 undo 会把过期百分比套到新数据上乱跳）
+      resetZoom({ start: safeStart, end: safeEnd });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.length]);
+  }, [data.length, firstDate, symbol, market, period, adjust]);
 
   useEffect(() => {
     if (!onVisibleRangeChange) {
@@ -340,31 +371,49 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
 
   // 构建并设置图表配置
   useEffect(() => {
-    const zoomKey = `${symbol}_${period}_${adjust}`;
-    const zoomKeyChanged = prevZoomKeyRef.current !== zoomKey;
+    const isTimeline = isTimelinePeriod(period);
 
-    if (data.length === 0 && !loading) return;
+    // key 侦测必须先于任何 early-return：切到一个加载失败/无数据的 key
+    // 也要把播种标记置起，回切时才能正确重播初始缩放
+    const zoomKey = `${symbol}_${market}_${period}_${adjust}`;
+    if (lastZoomKeyRef.current !== zoomKey) {
+      lastZoomKeyRef.current = zoomKey;
+      pendingSeedRef.current = true;
+    }
+
     // 分时周期：等 timelineData 就绪再渲染，避免先闪蜡烛图
-    if (isTimelinePeriod(period) && timelineData.length === 0) {
+    if (isTimeline) {
+      if (timelineData.length === 0) return;
+    } else if (data.length === 0 && !loading) {
       return;
     }
 
-    // 确认要渲染了，再更新 ref
-    if (zoomKeyChanged) {
-      prevZoomKeyRef.current = zoomKey;
-      prevDataLenRef.current = 0;
+    const hasRealData = isTimeline ? timelineData.length > 0 : data.length > 0;
+
+    // 仅在「本次将渲染真实数据」时播种初始缩放：
+    // 冷加载的 loading 空渲染不播种，避免 visibleCount 初始窗口被 {0,100} 顶掉；
+    // 陈旧数据（hook 已按 key 过滤为空）同样不会误触发播种
+    if (pendingSeedRef.current && hasRealData) {
+      pendingSeedRef.current = false;
+      const initial =
+        !isTimeline && zoomEnabled
+          ? { start: calcInitialStart(data.length), end: 100 }
+          : { start: 0, end: 100 }; // 分时 / 关闭缩放：显示全部
+      actualZoomRef.current = initial;
+      // 让缩放历史与真实初始窗口对齐（getVisibleRange / 撤销基准正确，且不跨股票残留）
+      resetZoom(initial);
     }
 
     let chartOption: EChartsOption;
 
     // 分时图使用专门的构建器
-    if (isTimelinePeriod(period) && timelineData.length > 0) {
+    if (isTimeline) {
       chartOption = buildTimelineOption({
         data: timelineData,
         theme: themeConfig,
         prevClose: prevClose ?? undefined,
         containerHeight: chartHeight,
-        showDataZoom: isDataZoomEnabled(showDataZoomSlider, period),
+        showDataZoom: zoomEnabled,
       }) as EChartsOption;
     } else {
       // K 线图
@@ -373,10 +422,9 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
         theme: themeConfig,
         indicators,
         panes: actualPanes,
-        visibleCount,
         containerHeight: chartHeight,
         indicatorOptions,
-        showDataZoomSlider: isDataZoomEnabled(showDataZoomSlider, period),
+        showDataZoomSlider: zoomEnabled,
       });
     }
 
@@ -386,23 +434,20 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
       echartsOptionMerge?.mode
     );
 
-    // 将缩放状态注入 dataZoom，避免 replaceMerge 重建后 slider 回到满格
-    // 切换周期/股票时，若 dataZoom 启用则根据 visibleCount 动态计算初始缩放
-    const isTimeline = isTimelinePeriod(period);
-    const dataZoomOn = !isTimeline && isDataZoomEnabled(showDataZoomSlider, period);
-    const initialStart = calcInitialStart(data.length);
-    const zoomState = (zoomKeyChanged && dataZoomOn) ? { start: initialStart, end: 100 } : actualZoomRef.current;
-    if (zoomKeyChanged && dataZoomOn) {
-      actualZoomRef.current = zoomState;
-    }
-    const mergedDataZoom = (mergedOption as Record<string, unknown>).dataZoom;
+    // 将缩放状态注入内部 dataZoom（replaceMerge 重建后 slider 才不会回到满格）。
+    // 只填充内部两个 id 且以「拷贝」方式写入：
+    // - 不触碰消费者通过 echartsOption.dataZoom 传入的额外项（避免把主图横轴
+    //   百分比强灌给用户的 yAxis zoom 等）
+    // - 不就地修改任何对象（mergeDataZoom 会按引用透传用户的 props 对象）
+    const zoomState = actualZoomRef.current;
+    const mergedDataZoom = (mergedOption as EChartsOption).dataZoom;
     if (Array.isArray(mergedDataZoom) && mergedDataZoom.length > 0) {
-      for (const dz of mergedDataZoom) {
-        if (typeof dz === 'object' && dz !== null) {
-          if (dz.start === undefined) dz.start = zoomState.start;
-          if (dz.end === undefined) dz.end = zoomState.end;
-        }
-      }
+      (mergedOption as EChartsOption).dataZoom = mergedDataZoom.map((dz) => {
+        const z = dz as { id?: string; start?: number; end?: number };
+        const isInternal = z?.id === DATA_ZOOM_INSIDE_ID || z?.id === DATA_ZOOM_SLIDER_ID;
+        if (!isInternal || (z.start !== undefined && z.end !== undefined)) return dz;
+        return { ...z, start: z.start ?? zoomState.start, end: z.end ?? zoomState.end };
+      }) as EChartsOption['dataZoom'];
     }
 
     // 始终 replaceMerge dataZoom，确保 showDataZoomSlider 变化时能正确增删
@@ -430,7 +475,6 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
     themeConfig,
     indicators,
     actualPanes,
-    visibleCount,
     chartHeight,
     echartsOption,
     echartsOptionMerge,
@@ -438,10 +482,12 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
     setOption,
     loading,
     period,
-    showDataZoomSlider,
+    zoomEnabled,
     symbol,
+    market,
     adjust,
     calcInitialStart,
+    resetZoom,
   ]);
 
   // 数据加载回调
@@ -480,12 +526,16 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
 
   const applyZoom = useCallback(
     (start: number, end: number, commit = true) => {
+      // 当前周期未启用缩放时没有 dataZoom 组件可写，直接忽略
+      if (!zoomEnabled) return;
+
       const safeStart = Math.max(0, Math.min(100, start));
       const safeEnd = Math.max(safeStart, Math.min(100, end));
 
-      if (!commit) {
-        suppressedZoomRangeRef.current = { start: safeStart, end: safeEnd };
-      }
+      // 无论是否入栈，都抑制本次 setOption 触发的 datazoom 回声，
+      // 避免程序化缩放被读回后重复 pushState（撤销需要按两次）
+      suppressedZoomRangeRef.current = { start: safeStart, end: safeEnd, ts: Date.now() };
+      actualZoomRef.current = { start: safeStart, end: safeEnd };
 
       setOption({
         dataZoom: [
@@ -498,7 +548,7 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
         pushState({ start: safeStart, end: safeEnd });
       }
     },
-    [setOption, pushState]
+    [setOption, pushState, zoomEnabled]
   );
 
   // 缩放操作 - 基于当前状态进行相对调整
@@ -562,11 +612,14 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
 
   // 重置
   const handleReset = useCallback(() => {
+    // 当前周期未启用缩放时整体 no-op（与 applyZoom 一致）：
+    // 否则历史栈被重置成 visibleCount 窗口，而图表实际渲染的是全量视图，
+    // getVisibleRange / onVisibleRangeChange 会与真实视图脱节
+    if (!zoomEnabled) return;
     const start = calcInitialStart(data.length);
     applyZoom(start, 100, false);
     resetZoom({ start, end: 100 });
-    actualZoomRef.current = { start, end: 100 };
-  }, [applyZoom, resetZoom, calcInitialStart, data.length]);
+  }, [applyZoom, resetZoom, calcInitialStart, data.length, zoomEnabled]);
 
   // 全屏切换
   const handleFullscreen = useCallback(() => {
@@ -648,9 +701,9 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
     [themeConfig, theme]
   );
 
-  // 判断是否显示主图指标数值（MA 或 BOLL）
+  // 判断是否显示主图指标数值（MA/BOLL/SAR/KC）
   const showIndicatorDisplay =
-    indicators.some((indicator) => ['ma', 'boll', 'sar', 'kc'].includes(indicator)) &&
+    indicators.some((indicator) => MAIN_INDICATOR_KEYS.includes(indicator)) &&
     !isTimelinePeriod(period) &&
     data.length > 0;
 
@@ -680,6 +733,7 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
           onPanRight={handlePanRight}
           onReset={handleReset}
           onFullscreen={handleFullscreen}
+          showZoomControls={zoomEnabled}
         />
       )}
 
@@ -705,16 +759,19 @@ export const KLineChart = forwardRef<KLineChartRef, KLineChartProps>(function KL
         </div>
       )}
 
-      {/* MA 数值显示 */}
-      {/* 主图指标数值显示（MA/BOLL） */}
+      {/* 主图指标数值显示（MA/BOLL/SAR/KC） */}
       {showIndicatorDisplay && (
         <IndicatorDisplay data={data} indicators={indicators} hoverIndex={hoverIndex} theme={themeConfig} />
       )}
 
       {/* 图表区域 */}
       <div className={styles.chartWrapper}>
-        {loading && (data.length === 0 || (isTimelinePeriod(period) && timelineData.length === 0)) && <Loading />}
-        {error && data.length === 0 && (
+        {/* 分时周期 data 恒为空，覆盖层按各自的数据通道判断，
+            避免自动刷新（保留旧图等待新数据）期间 spinner/错误层反复闪烁遮挡 */}
+        {loading &&
+          (isTimelinePeriod(period) ? timelineData.length === 0 : data.length === 0) && <Loading />}
+        {error &&
+          (isTimelinePeriod(period) ? timelineData.length === 0 : data.length === 0) && (
           <div className={styles.error}>
             <span>加载失败：{error.message}</span>
             <button type="button" onClick={refresh}>

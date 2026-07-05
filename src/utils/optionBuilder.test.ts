@@ -48,4 +48,20 @@ describe('buildOption', () => {
       expect.arrayContaining(['MA2', 'MA4', 'RSI2', 'RSI3', 'WR2', 'WR4', 'BIAS2', 'BIAS4'])
     );
   });
+
+  it('keeps grid heights positive when the container is smaller than the fixed margins', () => {
+    const data = sampleKlineData.map((item) => ({ ...item }));
+    const option = buildOption({
+      data,
+      theme: lightTheme,
+      indicators: ['ma', 'volume', 'macd', 'kdj'],
+      containerHeight: 120, // 小于 margins + gaps 的极端容器
+    });
+
+    const grids = (option.grid ?? []) as Array<{ height?: number }>;
+    expect(grids.length).toBeGreaterThan(0);
+    for (const grid of grids) {
+      expect(grid.height ?? 0).toBeGreaterThan(0);
+    }
+  });
 });

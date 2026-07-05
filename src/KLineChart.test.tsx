@@ -161,4 +161,139 @@ describe('KLineChart', () => {
       backgroundColor: '#1a1a1a',
     });
   });
+
+  it('applies the visibleCount-based initial zoom on cold (async) load', async () => {
+    let resolveKline!: (v: typeof sampleKlineData) => void;
+    const provider: KLineDataProvider = {
+      getKline: vi.fn(() => new Promise<typeof sampleKlineData>((res) => (resolveKline = res))),
+    };
+
+    render(
+      <KLineChart
+        symbol="cold-case"
+        visibleCount={2}
+        dataProvider={provider}
+        requestOptions={{ debounceMs: 0 }}
+      />
+    );
+
+    await waitFor(() => expect(provider.getKline).toHaveBeenCalled());
+    await act(async () => {
+      resolveKline(sampleKlineData);
+    });
+
+    // 冷加载（loading 空渲染先行）后，初始窗口必须按 visibleCount 计算：
+    // start = 100 - (2/5)*100 = 60（回归：曾被 loading 渲染提前消费 zoomKey 顶成全量视图）
+    await waitFor(() => {
+      const zoomCalls = setOptionMock.mock.calls
+        .map((c) => c[0] as { dataZoom?: Array<{ id?: string; start?: number; end?: number }> })
+        .filter((o) => Array.isArray(o?.dataZoom) && o.dataZoom.length > 0);
+      const last = zoomCalls[zoomCalls.length - 1]!;
+      const inside = last.dataZoom!.find((z) => z.id === 'kline-zoom-inside');
+      expect(inside?.start).toBe(60);
+      expect(inside?.end).toBe(100);
+    });
+  });
+
+  it('re-seeds the initial zoom from the NEW symbol data (stale data of the previous symbol must not consume the seed)', async () => {
+    const dataA = sampleKlineData; // 5 根 → start 60
+    const dataB = sampleKlineData.slice(0, 3); // 3 根 → start 33.33
+    let resolveB!: (v: typeof dataB) => void;
+    const getKline = vi
+      .fn()
+      .mockResolvedValueOnce(dataA)
+      .mockImplementationOnce(() => new Promise<typeof dataB>((res) => (resolveB = res)));
+    const provider: KLineDataProvider = { getKline };
+
+    const { rerender } = render(
+      <KLineChart
+        symbol="AAA"
+        visibleCount={2}
+        dataProvider={provider}
+        requestOptions={{ debounceMs: 0 }}
+      />
+    );
+    await waitFor(() => expect(getKline).toHaveBeenCalledTimes(1));
+
+    // 切换 symbol：切换瞬间旧数据仍在（清空发生在防抖后），
+    // 播种必须等 BBB 自己的数据到达，并按 BBB 的长度计算
+    rerender(
+      <KLineChart
+        symbol="BBB"
+        visibleCount={2}
+        dataProvider={provider}
+        requestOptions={{ debounceMs: 0 }}
+      />
+    );
+    await waitFor(() => expect(getKline).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      resolveB(dataB);
+    });
+
+    await waitFor(() => {
+      const zoomCalls = setOptionMock.mock.calls
+        .map((c) => c[0] as { dataZoom?: Array<{ id?: string; start?: number }> })
+        .filter((o) => Array.isArray(o?.dataZoom) && o.dataZoom.length > 0);
+      const inside = zoomCalls[zoomCalls.length - 1]!.dataZoom!.find(
+        (z) => z.id === 'kline-zoom-inside'
+      );
+      expect(inside?.start).toBeCloseTo(100 - (2 / 3) * 100, 5);
+    });
+  });
+
+  it('neither mutates consumer echartsOption.dataZoom objects nor injects ranges into them', async () => {
+    const userZoom: { type: 'slider'; yAxisIndex: number; start?: number; end?: number } = {
+      type: 'slider',
+      yAxisIndex: 0,
+    };
+    const provider: KLineDataProvider = {
+      getKline: vi.fn().mockResolvedValue(sampleKlineData),
+    };
+
+    render(
+      <KLineChart
+        symbol="user-zoom-case"
+        dataProvider={provider}
+        requestOptions={{ debounceMs: 0 }}
+        echartsOption={{ dataZoom: [userZoom] }}
+      />
+    );
+
+    await waitFor(() => {
+      const zoomCalls = setOptionMock.mock.calls
+        .map((c) => c[0] as { dataZoom?: Array<{ yAxisIndex?: number; start?: number }> })
+        .filter((o) => Array.isArray(o?.dataZoom));
+      const withUser = zoomCalls.find((o) => o.dataZoom!.some((z) => z.yAxisIndex === 0));
+      expect(withUser).toBeTruthy();
+      // 用户的额外 dataZoom 项不被强灌主图横轴范围
+      const userItem = withUser!.dataZoom!.find((z) => z.yAxisIndex === 0)!;
+      expect(userItem.start).toBeUndefined();
+    });
+
+    // 消费者传入的 props 对象本身绝不能被就地修改
+    expect('start' in userZoom).toBe(false);
+    expect('end' in userZoom).toBe(false);
+  });
+
+  it('hides zoom controls when showDataZoomSlider is false but keeps adjust buttons', async () => {
+    const provider: KLineDataProvider = {
+      getKline: vi.fn().mockResolvedValue(sampleKlineData),
+    };
+
+    render(
+      <KLineChart
+        symbol="nozoom-case"
+        showDataZoomSlider={false}
+        dataProvider={provider}
+        requestOptions={{ debounceMs: 0 }}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '前复权' })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: '重置缩放' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '放大' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+  });
 });

@@ -14,6 +14,8 @@ interface ToolbarProps {
   onPanRight: () => void;
   onReset: () => void;
   onFullscreen?: () => void;
+  /** 是否显示缩放/平移/撤销重做/重置按钮组（当前周期关闭 dataZoom 时应隐藏），默认 true */
+  showZoomControls?: boolean;
 }
 
 const ADJUST_OPTIONS: { value: AdjustType; label: string }[] = [
@@ -38,9 +40,12 @@ export function Toolbar({
   onPanRight,
   onReset,
   onFullscreen,
+  showZoomControls = true,
 }: ToolbarProps) {
   return (
     <div className={styles.container} role="toolbar" aria-label="K 线工具栏">
+      {showZoomControls && (
+      <>
       <div className={styles.group} role="group">
         <button
           type="button"
@@ -135,6 +140,8 @@ export function Toolbar({
           重置
         </button>
       </div>
+      </>
+      )}
 
       <div className={styles.spacer} />
 
