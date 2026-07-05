@@ -38,6 +38,9 @@ export default defineConfig({
     rollupOptions: {
       external: ['react', 'react-dom', 'react/jsx-runtime', 'echarts', /^echarts\//, 'stock-sdk'],
       output: {
+        // index 与 unstable 两个入口共享的内部代码收敛为一个稳定命名的 chunk，
+        // 避免 Rollup 以某个组件名（如 SubPaneTitle-xxx）误导性地命名共享块
+        manualChunks: () => 'shared',
         globals: {
           react: 'React',
           'react-dom': 'ReactDOM',
