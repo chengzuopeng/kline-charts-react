@@ -140,8 +140,3 @@ export class DataCache<T> {
     return this.cache.size;
   }
 }
-
-/**
- * 全局数据缓存实例
- */
-export const dataCache = new DataCache<unknown>();

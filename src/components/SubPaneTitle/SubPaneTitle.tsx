@@ -92,16 +92,15 @@ export function SubPaneTitle({ panes, data, hoverIndex, containerHeight }: SubPa
     [panes, containerHeight]
   );
 
-  // 跳过主图（index 0），只渲染副图标题
-  const subPanes = panes.slice(1);
-  const subPositions = positions.slice(1);
-
-  if (subPanes.length === 0) return null;
+  // 按 id 识别主图（与 buildOption 的 `id === 'main'` 契约一致），
+  // 而不是假设主图一定在数组第 0 位——自定义 panes 可以任意排序
+  const hasSubPane = panes.some((pane) => pane.id !== 'main' && pane.indicators.length > 0);
+  if (!hasSubPane) return null;
 
   return (
     <>
-      {subPanes.map((pane, index) => {
-        if (pane.indicators.length === 0) return null;
+      {panes.map((pane, index) => {
+        if (pane.id === 'main' || pane.indicators.length === 0) return null;
 
         const label = pane.indicators
           .map((indicator) => INDICATOR_LABELS[indicator] || indicator.toUpperCase())
@@ -110,7 +109,7 @@ export function SubPaneTitle({ panes, data, hoverIndex, containerHeight }: SubPa
           .map((indicator) => getIndicatorValueText(indicator, displayData))
           .filter(Boolean)
           .join(' | ');
-        const position = subPositions[index];
+        const position = positions[index];
 
         return (
           <div

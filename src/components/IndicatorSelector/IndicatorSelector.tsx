@@ -26,6 +26,10 @@ export function IndicatorSelector({
   maxSubPanes = 3,
   maxMainIndicators = 2,
 }: IndicatorSelectorProps) {
+  // 与 getDefaultPanes 相同的夹取（0-3）：否则传入 >3 时选择器允许选中
+  // 第 4 个副图指标，而面板只画 3 个，出现「选了却不画」
+  const clampedMaxSubPanes = Math.min(Math.max(maxSubPanes, 0), 3);
+
   const handleToggle = (indicator: IndicatorType) => {
     const group = getIndicatorGroup(indicator);
     
@@ -50,7 +54,7 @@ export function IndicatorSelector({
         // 副图指标，检查数量限制
         const currentSubIndicators = value.filter((v) => getIndicatorGroup(v) === 'sub');
         
-        if (currentSubIndicators.length >= maxSubPanes) {
+        if (currentSubIndicators.length >= clampedMaxSubPanes) {
           // 已达到最大数量，移除最后选中的副图指标，添加新的
           const lastSubIndicator = currentSubIndicators[currentSubIndicators.length - 1]!;
           const newValue = value.filter((v) => v !== lastSubIndicator);
