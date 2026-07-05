@@ -45,7 +45,7 @@ export function formatChange(value: number | null | undefined): string {
 /**
  * 智能格式化数值：整数不显示小数部分
  */
-function smartNumber(value: number, decimals: number): string {
+export function smartNumber(value: number, decimals: number): string {
   if (Number.isInteger(value)) {
     return value.toString();
   }
@@ -90,9 +90,26 @@ export function formatAmount(value: number | null | undefined): string {
 
 /**
  * 格式化日期
+ *
+ * 字符串输入按「本地时间」解析：`new Date('YYYY-MM-DD')` 会被 JS 按 UTC 午夜解析，
+ * 在西半球等负时区用本地 getter 读回会少一天，这里手动拆字段规避。
  */
 export function formatDate(date: string | Date, format = 'YYYY-MM-DD'): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
+  let d: Date;
+  if (typeof date === 'string') {
+    const match = date.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+    d = match
+      ? new Date(
+          Number(match[1]),
+          Number(match[2]) - 1,
+          Number(match[3]),
+          Number(match[4] ?? 0),
+          Number(match[5] ?? 0)
+        )
+      : new Date(date);
+  } else {
+    d = date;
+  }
   if (isNaN(d.getTime())) {
     return date as string;
   }

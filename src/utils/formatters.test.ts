@@ -61,6 +61,16 @@ describe('formatDate', () => {
     expect(formatDate('2024-04-22')).toBe('2024-04-22');
   });
 
+  it('parses date-only strings as LOCAL time (no UTC off-by-one in negative-offset zones)', () => {
+    // 'YYYY-MM-DD' 走手动拆字段的本地解析：无论运行时区，读回同一天
+    expect(formatDate('2024-01-01')).toBe('2024-01-01');
+    expect(formatDate('2024-12-31')).toBe('2024-12-31');
+  });
+
+  it('supports datetime strings with HH:mm output', () => {
+    expect(formatDate('2024-04-22 09:35', 'YYYY-MM-DD HH:mm')).toBe('2024-04-22 09:35');
+  });
+
   it('returns the original string when not parseable', () => {
     expect(formatDate('not-a-date')).toBe('not-a-date');
   });
