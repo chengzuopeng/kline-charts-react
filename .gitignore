@@ -24,6 +24,8 @@ playground/package-lock.json
 .vscode/*
 !.vscode/extensions.json
 .idea
+.claude/
+.cursor/
 .DS_Store
 *.suo
 *.ntvs*
