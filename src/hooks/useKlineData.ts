@@ -50,8 +50,11 @@ interface UseKlineDataResult {
   /** 昨收价：仅在 period === 'timeline' 时有效，由数据源 provider 提供 */
   prevClose: number | null;
   loading: boolean;
+  loadingMore: boolean;
   error: Error | null;
+  hasMore: boolean;
   refresh: () => Promise<void>;
+  loadMore: () => Promise<void>;
 }
 
 const klineCache = new DataCache<KlineData[]>();
@@ -66,6 +69,11 @@ const pendingTimelineRequests = new Map<string, Promise<TimelineResult>>();
  * 避免快速切换参数时发起过多请求
  */
 const DEFAULT_DEBOUNCE_MS = 150;
+
+/**
+ * loadMore 每次请求的历史数据条数
+ */
+const LOAD_MORE_LIMIT = 180;
 
 /**
  * 把 provider.getTimeline 的两种返回形态归一为 TimelineResult。
@@ -227,8 +235,12 @@ function buildKlineCacheKey(params: {
   return DataCache.buildKey(params);
 }
 
-function buildTimelineCacheKey(params: { symbol: string; market: MarketType }) {
-  return DataCache.buildKey({ ...params, type: 'timeline' });
+function buildTimelineCacheKey(params: {
+  symbol: string;
+  market: MarketType;
+  type?: 'timeline' | 'timeline5';
+}) {
+  return DataCache.buildKey({ ...params, type: params.type ?? 'timeline' });
 }
 
 /**
@@ -313,6 +325,8 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
     prevClose: null,
   });
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -324,6 +338,17 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
   const debounceMs = requestOptions?.debounceMs ?? DEFAULT_DEBOUNCE_MS;
   const abortOnChange = requestOptions?.abortOnChange !== false;
   const useDedupe = requestOptions?.dedupe !== false;
+
+  // loadMore 每次请求条数（用 ref 持有，避免内联 requestOptions 触发重建）
+  const loadMoreLimitRef = useRef(requestOptions?.loadMoreLimit ?? LOAD_MORE_LIMIT);
+  useEffect(() => {
+    loadMoreLimitRef.current = requestOptions?.loadMoreLimit ?? LOAD_MORE_LIMIT;
+  }, [requestOptions?.loadMoreLimit]);
+  // 当前核心参数快照，供 loadMore 异步完成后校验参数是否已变
+  const paramsRef = useRef({ symbol, market, period, adjust });
+  useEffect(() => {
+    paramsRef.current = { symbol, market, period, adjust };
+  }, [symbol, market, period, adjust]);
 
   useEffect(() => {
     if (!dataProvider) {
@@ -342,6 +367,11 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
 
   // 加载数据
   const loadData = useCallback(async () => {
+    // 切换参数时清空旧数据，避免显示上一个周期/股票的残留
+    setRawData([]);
+    setTimelineState({ key: '', data: [], prevClose: null });
+    setHasMore(true);
+
     // 取消之前的请求
     if (abortOnChange && abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -428,6 +458,35 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
             prevClose: nextTimelineResult.prevClose ?? null,
           });
         }
+      } else if (period === 'timeline5') {
+        // 五日分时：把分钟 K 线聚合为分时序列，VWAP 均价按交易日重置累计量
+        let cumAmount = 0;
+        let cumVolume = 0;
+        let prevDate = '';
+        const timeline: TimelineData[] = klineData
+          .filter((d) => d.date && d.date.length >= 10)
+          .map((d) => {
+            const dateStr = d.date.slice(0, 10);
+            if (dateStr !== prevDate) {
+              cumAmount = 0;
+              cumVolume = 0;
+              prevDate = dateStr;
+            }
+            cumAmount += d.amount ?? 0;
+            cumVolume += d.volume ?? 0;
+            return {
+              time: d.date,
+              price: d.close ?? 0,
+              volume: cumVolume,
+              amount: cumAmount,
+              avgPrice: cumVolume > 0 ? cumAmount / cumVolume : (d.close ?? 0),
+            };
+          });
+        if (isActiveRequest()) {
+          const timeline5CacheKey = buildTimelineCacheKey({ symbol, market, type: 'timeline5' });
+          timelineCache.set(timeline5CacheKey, { data: timeline, prevClose: null }, ttl);
+          setTimelineState({ key: timeline5CacheKey, data: timeline, prevClose: null });
+        }
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
@@ -448,7 +507,11 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
     if (period === 'timeline') {
       timelineCache.delete(buildTimelineCacheKey({ symbol, market }));
       setTimelineState({ key: '', data: [], prevClose: null });
+    } else if (period === 'timeline5') {
+      timelineCache.delete(buildTimelineCacheKey({ symbol, market, type: 'timeline5' }));
+      setTimelineState({ key: '', data: [], prevClose: null });
     }
+    setHasMore(true);
 
     await loadData();
   }, [symbol, market, period, adjust, loadData]);
@@ -472,6 +535,61 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
     };
   }, [symbol, market, period, adjust, loadData, debounceMs]);
 
+  // 加载更多历史数据（向左滚动到头触发）
+  // 注意：内置默认 provider 不支持 cursor/limit 分页，loadMore 仅在自定义 dataProvider
+  // 实现了基于 cursor 的历史分页时才会真正拉到更多数据。
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return;
+    if (rawData.length === 0) return;
+    const isKline = ['daily', 'weekly', 'monthly'].includes(period);
+    if (!isKline) return;
+
+    // 快照当前参数，用于异步完成后校验参数是否已变
+    const snapshot = { ...paramsRef.current };
+
+    setLoadingMore(true);
+    try {
+      const provider = getProvider();
+      const earliestDate = rawData[0]?.date;
+      if (!earliestDate) return;
+
+      const olderData = await provider.getKline({
+        symbol,
+        market,
+        period,
+        adjust,
+        cursor: earliestDate,
+        limit: loadMoreLimitRef.current,
+      });
+
+      // 参数已变化，丢弃结果
+      const current = paramsRef.current;
+      if (
+        snapshot.symbol !== current.symbol ||
+        snapshot.market !== current.market ||
+        snapshot.period !== current.period ||
+        snapshot.adjust !== current.adjust
+      ) {
+        return;
+      }
+
+      const filtered = olderData.filter((d) => d.date < earliestDate);
+      if (filtered.length === 0) {
+        setHasMore(false);
+        return;
+      }
+
+      const merged = [...filtered, ...rawData];
+      const klineCacheKey = buildKlineCacheKey({ symbol, market, period, adjust });
+      klineCache.set(klineCacheKey, merged, getTTLByPeriod(period));
+      setRawData(merged);
+    } catch {
+      // 加载更多失败不阻塞主视图，静默忽略（仓库约定不使用 console.*）
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, hasMore, rawData, period, symbol, market, adjust, getProvider]);
+
   // 用内容指纹做 memo key，避免上层内联传 indicators / indicatorOptions 时反复重算
   const indicatorsKey = indicators.join('|');
   const indicatorOptionsKey = useMemo(
@@ -486,10 +604,15 @@ export function useKlineData(params: UseKlineDataParams): UseKlineDataResult {
     [rawData, indicatorsKey, indicatorOptionsKey]
   );
 
-  const activeTimelineKey = period === 'timeline' ? buildTimelineCacheKey({ symbol, market }) : '';
+  const activeTimelineKey =
+    period === 'timeline'
+      ? buildTimelineCacheKey({ symbol, market })
+      : period === 'timeline5'
+        ? buildTimelineCacheKey({ symbol, market, type: 'timeline5' })
+        : '';
   const isTimelineActive = timelineState.key === activeTimelineKey;
   const timelineData = isTimelineActive ? timelineState.data : [];
   const prevClose = isTimelineActive ? timelineState.prevClose : null;
 
-  return { data, timelineData, prevClose, loading, error, refresh };
+  return { data, timelineData, prevClose, loading, loadingMore, error, hasMore, refresh, loadMore };
 }
