@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://kline-charts.linkdiary.cn"><strong>在线演示</strong></a> •
   <a href="#安装">安装</a> •
   <a href="#快速开始">快速开始</a> •
   <a href="#功能特性">功能特性</a> •

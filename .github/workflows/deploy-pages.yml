@@ -37,7 +37,7 @@ jobs:
         working-directory: playground
         env:
           USE_LOCAL_SOURCE: 'true'
-          GITHUB_PAGES: 'true'
+          PAGES_BASE: '/kline-charts-react/'
 
       - uses: actions/configure-pages@v5
 

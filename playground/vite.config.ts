@@ -7,10 +7,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const useLocalSource = process.env.USE_LOCAL_SOURCE !== 'false';
-const isGitHubPages = process.env.GITHUB_PAGES === 'true';
 
 export default defineConfig({
-  base: isGitHubPages ? '/kline-charts-react/' : '/',
+  // 两处部署：EdgeOne 挂在域名根路径（不设变量），GitHub Pages 挂在 /kline-charts-react/
+  base: process.env.PAGES_BASE || '/',
   plugins: [react()],
   resolve: {
     alias: useLocalSource
