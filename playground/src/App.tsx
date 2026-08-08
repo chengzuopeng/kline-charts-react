@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KLineChart, type KLineChartRef, type MarketType, type PeriodType } from 'kline-charts-react';
 
 const DEMO_STOCKS = [
@@ -6,18 +6,61 @@ const DEMO_STOCKS = [
   { symbol: 'sh601318', name: '中国平安', market: 'A' as MarketType },
   { symbol: 'sz000001', name: '平安银行', market: 'A' as MarketType },
   { symbol: 'sh000001', name: '上证指数', market: 'A' as MarketType },
-  { symbol: '00700', name: '腾讯控股·港股', market: 'HK' as MarketType },
+  { symbol: '00700', name: '腾讯控股', market: 'HK' as MarketType },
   // 美股代码需带交易所前缀（105=纳斯达克 / 106=NYSE / 107=AMEX）
-  { symbol: '105.AAPL', name: '苹果·美股', market: 'US' as MarketType },
+  { symbol: '105.AAPL', name: '苹果', market: 'US' as MarketType },
 ];
+
+const PERIODS: Record<PeriodType, { cn: string; tag: string }> = {
+  timeline: { cn: '分时', tag: 'RT' },
+  timeline5: { cn: '五日', tag: '5D' },
+  '1': { cn: '1分', tag: '1m' },
+  '5': { cn: '5分', tag: '5m' },
+  '15': { cn: '15分', tag: '15m' },
+  '30': { cn: '30分', tag: '30m' },
+  '60': { cn: '60分', tag: '60m' },
+  daily: { cn: '日K', tag: '1D' },
+  weekly: { cn: '周K', tag: '1W' },
+  monthly: { cn: '月K', tag: '1M' },
+};
+
+const SPECS = [
+  { en: 'Markets', cn: '多市场', desc: 'A 股 · 港股 · 美股，全部周期可用，上方切换 00700 / 105.AAPL 体验' },
+  { en: 'Periods', cn: '全周期', desc: '分时 · 五日 · 分钟线 · 日K · 周K · 月K，图内顶部切换；五日均价按交易日重置、日期分隔' },
+  {
+    en: 'Indicators',
+    cn: '技术指标',
+    desc: 'MA / MACD / BOLL / KDJ / RSI / WR / BIAS / CCI / ATR / OBV / ROC / DMI / SAR / KC，图内下方指标栏切换',
+  },
+  { en: 'Adjust', cn: '复权', desc: '不复权 · 前复权 · 后复权' },
+  { en: 'Interaction', cn: '交互', desc: '缩放 · 平移 · 十字准线 · 撤销 / 重做 · 全屏（工具栏右侧）' },
+  { en: 'Auto Refresh', cn: '自动刷新', desc: '分时模式 5 秒轮询，等待期间保留旧图原地更新；右上角勾选开启' },
+  { en: 'Theme', cn: '主题', desc: '深浅色一键切换，图表与页面联动（右上角）' },
+  { en: 'Export', cn: '导出', desc: '一键导出当前图表 PNG（右上角按钮）' },
+];
+
+function BrandMark() {
+  return (
+    <svg className="brand-mark" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="8" y="3" width="2" height="26" fill="var(--up)" />
+      <rect x="4" y="8" width="10" height="12" fill="var(--up)" />
+      <rect x="23" y="6" width="2" height="22" fill="var(--down)" />
+      <rect x="19" y="13" width="10" height="9" fill="var(--down)" />
+    </svg>
+  );
+}
 
 function App() {
   const chartRef = useRef<KLineChartRef>(null);
   const [selectedStock, setSelectedStock] = useState(DEMO_STOCKS[0]!);
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
   const [inputSymbol, setInputSymbol] = useState('');
   const [period, setPeriod] = useState<PeriodType>('daily');
   const [autoRefresh, setAutoRefresh] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   const handleExport = () => {
     const dataUrl = chartRef.current?.exportImage('png');
@@ -39,199 +82,122 @@ function App() {
     }
   };
 
+  const refreshLive = autoRefresh && (period === 'timeline' || period === 'timeline5');
+
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        padding: 20,
-        background: theme === 'dark' ? '#121212' : '#f5f5f5',
-        transition: 'background 0.3s',
-      }}
-    >
-      {/* Header */}
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 20,
-          padding: '12px 16px',
-          background: theme === 'dark' ? '#1e1e1e' : '#fff',
-          borderRadius: 8,
-          boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
-        }}
-      >
-        <h1
-          style={{
-            fontSize: 20,
-            fontWeight: 600,
-            color: theme === 'dark' ? '#fff' : '#333',
-          }}
-        >
-          📈 KLine Charts Playground
-        </h1>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              fontSize: 13,
-              color: theme === 'dark' ? '#ccc' : '#666',
-            }}
-          >
+    <div className="page">
+      <header className="masthead rise">
+        <div className="brand">
+          <BrandMark />
+          <div>
+            <h1 className="brand-name">KLine Charts</h1>
+            <p className="brand-sub">
+              专业级股票 K 线 React 组件
+              <span className="brand-tag">PLAYGROUND</span>
+            </p>
+          </div>
+        </div>
+        <div className="controls">
+          <label className="check">
             <input
               type="checkbox"
               checked={autoRefresh}
               onChange={(e) => setAutoRefresh(e.target.checked)}
             />
-            自动刷新（分时）
+            自动刷新
+            <span className="check-hint">分时生效</span>
           </label>
-          <button
-            onClick={handleExport}
-            style={{
-              padding: '8px 16px',
-              fontSize: 13,
-              color: '#fff',
-              background: '#1890ff',
-              border: 'none',
-              borderRadius: 4,
-              cursor: 'pointer',
-            }}
-          >
-            导出图片
+          <button className="btn btn-accent" onClick={handleExport}>
+            导出 PNG
           </button>
-          <button
-            onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-            style={{
-              padding: '8px 16px',
-              fontSize: 13,
-              color: theme === 'dark' ? '#fff' : '#333',
-              background: theme === 'dark' ? '#333' : '#f0f0f0',
-              border: 'none',
-              borderRadius: 4,
-              cursor: 'pointer',
-            }}
+          <div className="seg" role="group" aria-label="主题切换">
+            <button
+              className={theme === 'light' ? 'seg-on' : ''}
+              aria-pressed={theme === 'light'}
+              onClick={() => setTheme('light')}
+            >
+              LIGHT
+            </button>
+            <button
+              className={theme === 'dark' ? 'seg-on' : ''}
+              aria-pressed={theme === 'dark'}
+              onClick={() => setTheme('dark')}
+            >
+              DARK
+            </button>
+          </div>
+          <a
+            className="ext"
+            href="https://github.com/chengzuopeng/kline-charts-react"
+            target="_blank"
+            rel="noreferrer"
           >
-            {theme === 'light' ? '🌙 深色' : '☀️ 浅色'}
-          </button>
+            GitHub<span className="ext-arrow">↗</span>
+          </a>
         </div>
       </header>
 
-      {/* Stock Selector */}
-      <div
-        style={{
-          display: 'flex',
-          gap: 12,
-          marginBottom: 20,
-          flexWrap: 'wrap',
-          alignItems: 'center',
-        }}
-      >
-        {DEMO_STOCKS.map((stock) => (
-          <button
-            key={stock.symbol}
-            onClick={() => setSelectedStock(stock)}
-            style={{
-              padding: '10px 20px',
-              fontSize: 14,
-              color: selectedStock.symbol === stock.symbol ? '#fff' : theme === 'dark' ? '#ccc' : '#333',
-              background:
-                selectedStock.symbol === stock.symbol
-                  ? '#1890ff'
-                  : theme === 'dark'
-                    ? '#2a2a2a'
-                    : '#fff',
-              border: `1px solid ${selectedStock.symbol === stock.symbol ? '#1890ff' : theme === 'dark' ? '#444' : '#e8e8e8'}`,
-              borderRadius: 6,
-              cursor: 'pointer',
-              transition: 'all 0.2s',
-            }}
-          >
-            {stock.name}
-            <span
-              style={{
-                marginLeft: 8,
-                fontSize: 12,
-                opacity: 0.7,
-              }}
-            >
-              {stock.symbol}
-            </span>
-          </button>
-        ))}
-
-        <div style={{ display: 'flex', gap: 8, marginLeft: 16 }}>
+      <section className="deck rise r1" aria-label="股票列表">
+        <span className="deck-label">Watchlist</span>
+        <div className="chips">
+          {DEMO_STOCKS.map((stock) => {
+            const active = selectedStock.symbol === stock.symbol;
+            return (
+              <button
+                key={stock.symbol}
+                className={active ? 'chip chip-on' : 'chip'}
+                aria-pressed={active}
+                onClick={() => setSelectedStock(stock)}
+              >
+                <span className="chip-name">{stock.name}</span>
+                <span className="chip-code">{stock.symbol.toUpperCase()}</span>
+                <span className="chip-mkt">{stock.market}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="lookup">
           <input
+            className="lookup-input"
             type="text"
-            placeholder="输入股票代码（如 sh600000）"
+            placeholder="sh600000"
+            aria-label="A 股代码"
             value={inputSymbol}
             onChange={(e) => setInputSymbol(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleCustomSymbol()}
-            style={{
-              padding: '10px 12px',
-              fontSize: 14,
-              width: 220,
-              border: `1px solid ${theme === 'dark' ? '#444' : '#e8e8e8'}`,
-              borderRadius: 6,
-              background: theme === 'dark' ? '#2a2a2a' : '#fff',
-              color: theme === 'dark' ? '#ccc' : '#333',
-              outline: 'none',
-            }}
           />
-          <button
-            onClick={handleCustomSymbol}
-            style={{
-              padding: '10px 16px',
-              fontSize: 14,
-              color: '#1890ff',
-              background: 'transparent',
-              border: '1px solid #1890ff',
-              borderRadius: 6,
-              cursor: 'pointer',
-            }}
-          >
-            查询
+          <button className="btn" onClick={handleCustomSymbol}>
+            加载
           </button>
         </div>
-      </div>
+      </section>
 
-      {/* Current Info */}
-      <div
-        style={{
-          marginBottom: 16,
-          padding: '10px 16px',
-          background: theme === 'dark' ? '#1e1e1e' : '#fff',
-          borderRadius: 6,
-          fontSize: 14,
-          color: theme === 'dark' ? '#ccc' : '#666',
-          display: 'flex',
-          gap: 20,
-          alignItems: 'center',
-        }}
-      >
-        <span>
-          当前: <strong style={{ color: theme === 'dark' ? '#fff' : '#333' }}>{selectedStock.name}</strong>
+      <div className="status rise r2">
+        <span className="status-sym">{selectedStock.symbol.toUpperCase()}</span>
+        <span className="status-name">{selectedStock.name}</span>
+        <i className="status-div" />
+        <span className="stat">
+          <span className="stat-k">市场</span>
+          <span className="stat-v">{selectedStock.market}</span>
         </span>
-        <span>
-          周期: <strong style={{ color: '#1890ff' }}>{period}</strong>
+        <i className="status-div" />
+        <span className="stat">
+          <span className="stat-k">周期</span>
+          <span className="stat-v">{PERIODS[period].cn}</span>
+          <span className="stat-t">{PERIODS[period].tag}</span>
         </span>
-        {autoRefresh && (period === 'timeline' || period === 'timeline5') && (
-          <span style={{ color: '#52c41a' }}>
-            ⚡ 自动刷新已开启（5秒）
-          </span>
+        {refreshLive && (
+          <>
+            <i className="status-div" />
+            <span className="live">
+              <i className="live-dot" />
+              AUTO 5S
+            </span>
+          </>
         )}
       </div>
 
-      {/* Chart */}
-      <div
-        style={{
-          background: theme === 'dark' ? '#1e1e1e' : '#fff',
-          borderRadius: 8,
-          overflow: 'hidden',
-          boxShadow: '0 2px 12px rgba(0,0,0,0.1)',
-        }}
-      >
+      <section className="chart-panel rise r3">
         <KLineChart
           ref={chartRef}
           symbol={selectedStock.symbol}
@@ -251,48 +217,34 @@ function App() {
             console.error('加载失败:', error);
           }}
         />
-      </div>
+      </section>
 
-      {/* Feature List */}
-      <div
-        style={{
-          marginTop: 20,
-          padding: 16,
-          background: theme === 'dark' ? '#1e1e1e' : '#fff',
-          borderRadius: 8,
-          color: theme === 'dark' ? '#ccc' : '#666',
-          fontSize: 13,
-        }}
-      >
-        <h3 style={{ marginBottom: 12, color: theme === 'dark' ? '#fff' : '#333' }}>
-          ✨ 功能特性
-        </h3>
-        <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
-          <li>多市场：A 股 / 港股 / 美股，全部周期可用（点击上方"腾讯控股·港股""苹果·美股"体验）</li>
-          <li>分时走势（点击"分时"按钮切换）</li>
-          <li>五日分时（点击"五日"按钮切换，均价按交易日重置、日期分隔）</li>
-          <li>全屏模式（工具栏右侧按钮）</li>
-          <li>均线数值显示（K线模式下方显示MA5/MA10等）</li>
-          <li>自动刷新（勾选上方复选框，在分时模式下生效；等待期间保留旧图原地更新）</li>
-          <li>技术指标：MA/MACD/BOLL/KDJ/RSI/WR/BIAS/CCI/ATR/OBV/ROC/DMI/SAR/KC（点击图下方指标栏切换）</li>
-          <li>复权切换：不复权/前复权/后复权</li>
-          <li>缩放/平移/撤销/重做</li>
-          <li>深色/浅色主题切换</li>
-          <li>导出图片</li>
-        </ul>
-      </div>
+      <section className="specs rise r4">
+        <h2 className="specs-label">
+          Capabilities<span>功能特性</span>
+        </h2>
+        <dl className="specs-grid">
+          {SPECS.map((item) => (
+            <div className="spec" key={item.en}>
+              <dt>
+                <div className="spec-cn">{item.cn}</div>
+                <div className="spec-en">{item.en}</div>
+              </dt>
+              <dd>{item.desc}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
 
-      {/* Footer */}
-      <footer
-        style={{
-          marginTop: 20,
-          padding: 16,
-          textAlign: 'center',
-          color: theme === 'dark' ? '#666' : '#999',
-          fontSize: 13,
-        }}
-      >
-        KLine Charts v0.1.0 · Powered by ECharts + stock-sdk
+      <footer className="foot">
+        <span>KLine Charts v0.1.0</span>
+        <span>ECharts × stock-sdk</span>
+        <a href="https://github.com/chengzuopeng/kline-charts-react" target="_blank" rel="noreferrer">
+          GitHub
+        </a>
+        <a href="https://www.npmjs.com/package/kline-charts-react" target="_blank" rel="noreferrer">
+          npm
+        </a>
       </footer>
     </div>
   );
